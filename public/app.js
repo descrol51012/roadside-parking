@@ -69,6 +69,8 @@
     // 覆蓋範圍提示（只顯示有狀況的縣市）
     const notes = [];
     for (const c of cities) {
+      // 只提示查詢點所在縣市，或結果中真的有該縣市路段者
+      if (c.key !== d.primaryCity && !d.segments.some((s) => s.city === c.key)) continue;
       if (c.status === 'ok' && c.level === 'segment' && c.note) notes.push(`${esc(c.note)}。`);
       else if (c.status === 'no_data') notes.push(`${esc(c.note)}${c.portal ? `：<a href="${c.portal}" target="_blank" rel="noopener">開啟官方查詢</a>` : ''}`);
       else if (c.status === 'no_key') notes.push(`${c.name}即時資料需透過交通部 TDX 取得，伺服器尚未設定 TDX 金鑰，因此不顯示${c.name}空位。`);
@@ -122,7 +124,7 @@
       m.on('click', () => { document.querySelectorAll('.seg.focus').forEach((e) => e.classList.remove('focus')); const li = $(`#seg-${i}`); if (li) li.classList.add('focus'); });
       m.addTo(layer);
     });
-    map.setView(here, d.query.radius >= 1000 ? 15 : 16);
+    map.fitBounds(circle.getBounds(), { padding: [8, 8] });
   }
 
   function renderFoot(sources) {
