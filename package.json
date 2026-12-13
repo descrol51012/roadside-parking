@@ -1,0 +1,13 @@
+{
+  "name": "roadside-parking",
+  "version": "1.0.0",
+  "description": "路邊停車格查詢（六都即時空位，手機優先）",
+  "main": "server.js",
+  "private": true,
+  "license": "MIT",
+  "engines": { "node": ">=18" },
+  "scripts": {
+    "start": "node server.js",
+    "build:taipei-geo": "python3 tools/build_taipei_geo.py"
+  }
+}

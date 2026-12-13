@@ -1,0 +1,73 @@
+# 路邊停車格查詢
+
+手機優先的路邊**汽車**停車格空位查詢。打開就自動定位，直接告訴你：附近 300m／500m／1km 內有幾格空位、最近的空位在哪條路、距離多遠，並提供一鍵 Google Maps 導航。開啟期間每分鐘自動更新。
+
+![新北市](docs/screenshots/newtaipei.png)
+
+## 快速開始
+
+```bash
+# Node.js 18 以上，不需要安裝任何套件
+cp .env.example .env    # 若要桃園市，填入 TDX 金鑰
+node server.js          # http://localhost:3000
+```
+
+> 若環境變數有設定 TDX 金鑰：`TDX_CLIENT_ID=... TDX_CLIENT_SECRET=... node server.js`
+> 位在需要 HTTPS Proxy 的網路：Node 22.21 以上加 `NODE_USE_ENV_PROXY=1`。
+
+瀏覽器定位需要 **HTTPS**（localhost 除外）。部署到 Render、Fly.io、Railway、GCP Cloud Run 或自有主機（Nginx 反向代理＋憑證）皆可。
+**建議部署在臺灣境內的主機**：臺中市、高雄市政府站台會阻擋部分境外 IP。
+
+## 資料來源與更新頻率
+
+| 縣市 | 來源 | 粒度 | 更新頻率 | 本服務快取 |
+|---|---|---|---|---|
+| 臺北市 | 停管處「北市好停車」路邊即時資料 `TCMSV_roadquery.xml`＋data.taipei「臺北市路邊停車格位」圖層（取座標） | 逐格（感測格位）；無感測時用官方路段剩餘數 | 約每 1 分鐘 | 60 秒 |
+| 新北市 | 新北市政府交通局「新北市路邊停車空位查詢」 | 逐格 | 每 2 分鐘 | 120 秒 |
+| 桃園市 | 交通部 TDX「路邊停車路段剩餘位動態資料」 | **路段級**（畫面標示） | 約 15 分鐘（TDX 每分鐘同步） | 60 秒 |
+| 臺中市 | 臺中市政府交通局「臺中市路邊剩餘車位」；連不上時改用 TDX 路段級 | 逐格 | 每 10 分鐘 | 180 秒 |
+| 臺南市 | 臺南市停車資訊網 API（智慧停車路段 `typeId=5`） | **路段級**（地磁偵測） | 約 1–10 分鐘 | 60 秒 |
+| 高雄市 | 先試 TDX 路段資料；無資料時只提供官方「高雄市公有停車場服務網」入口 | — | — | 300 秒 |
+
+### 誠實原則（程式實作方式）
+
+- 只有狀態**明確為空**的格位才算空位：臺北 `cellStatus=2`、新北 `parkingstatus=2`、臺中 `status=0`。故障、無感測器、未知一律不算。
+- 只計一般汽車格（不含身障、卸貨、接送區、大型車、時段性禁停）。
+- 縣市資料連不上或沒有金鑰時，畫面顯示「沒有可用的即時空位資料」並附官方入口，不會顯示 0 格或推估數字。
+- 路段級資料（桃園、臺南、TDX 備援）在畫面上標「路段級」，導航目標是路段代表點，不是某一格。
+- 更新失敗時沿用上一次成功資料，並標示資料時間。
+
+### 臺北市座標索引
+
+即時檔只有路段代碼與格位編號，沒有座標。`data/taipei_geo.json` 由 data.taipei SHP 圖層產生（以 `rdcode` 對 `roadSegID`），建議每月重建：
+
+```bash
+pip install pyshp pyproj
+# 下載 https://data.taipei/dataset/detail?id=5a911ea5-1694-4301-808e-e1780d971611 的 SHP 並解壓縮
+python3 tools/build_taipei_geo.py <解壓後的 shp 路徑(不含副檔名)> data/taipei_geo.json
+```
+
+## API
+
+- `GET /api/nearby?lat=25.0118&lon=121.4652&r=500` → 結論（`summary`）、各縣市資料狀態（`cities`）、路段清單（`segments`，有空位優先）
+- `GET /api/sources` → 各縣市來源與更新頻率
+
+## 架構
+
+```
+server.js          HTTP 伺服器、彙整、距離計算、快取
+lib/cities.js      六都資料介接（各縣市一個 loader）
+lib/tdx.js         TDX OAuth（client credentials）與路段資料
+lib/util.js        距離、時間、逐格彙整工具
+public/            前端（原生 JS＋Leaflet；地圖載入失敗時清單照常）
+tools/             臺北座標索引建置腳本
+```
+
+地圖底圖使用 OpenStreetMap 圖磚、地點搜尋使用 OpenStreetMap Nominatim；正式大量使用請改用自有圖磚／地理編碼服務。
+
+## 已知限制
+
+- 臺北市即時檔只涵蓋「目前收費中」且有資料的路段，夜間與假日路段數會明顯變少。
+- 臺北市 `cellStatus` 代碼含義（1 有車、2 空位）官方說明未公開於資料集頁面，依實際資料與社群整理判讀。
+- 收費中判斷：新北市用官方 `isnowcash`；臺北、臺南依收費時段推算（未含星期別與國定假日）。
+- 高雄市目前查無官方公開的逐格即時 API。

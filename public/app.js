@@ -1,0 +1,208 @@
+'use strict';
+(() => {
+  const $ = (s) => document.querySelector(s);
+  const PLACES = [
+    { name: '臺北車站', lat: 25.0478, lon: 121.5170 },
+    { name: '板橋車站', lat: 25.0141, lon: 121.4637 },
+    { name: '桃園車站', lat: 24.9892, lon: 121.3137 },
+    { name: '臺中車站', lat: 24.1372, lon: 120.6869 },
+    { name: '臺南車站', lat: 22.9971, lon: 120.2127 },
+    { name: '高雄車站', lat: 22.6394, lon: 120.3025 },
+  ];
+  const REFRESH_MS = 60 * 1000;
+  const state = { lat: null, lon: null, label: '', radius: 500, data: null, timer: null, loading: false };
+
+  // ---------- 地圖（載入失敗時隱藏，清單照常） ----------
+  let map = null, layer = null, meMarker = null, circle = null;
+  try {
+    if (window.L && !window.__noLeaflet) {
+      map = L.map('map', { zoomControl: false, attributionControl: true }).setView([25.04, 121.55], 15);
+      const tiles = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(map);
+      let tileErr = 0;
+      tiles.on('tileerror', () => { if (++tileErr > 12) $('#map').classList.add('hidden'); });
+      layer = L.layerGroup().addTo(map);
+    } else throw new Error('no leaflet');
+  } catch { map = null; $('#map').classList.add('hidden'); }
+
+  // ---------- 工具 ----------
+  const fmtDist = (m) => (m >= 1000 ? `${(m / 1000).toFixed(1)} 公里` : `${m} 公尺`);
+  const navUrl = (lat, lon) => `https://www.google.com/maps/dir/?api=1&destination=${lat},${lon}&travelmode=driving`;
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const hhmm = (iso) => { if (!iso) return ''; const d = new Date(iso); return isNaN(d) ? '' : d.toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Taipei' }); };
+  const radiusText = (r) => (r >= 1000 ? '1 公里' : `${r} 公尺`);
+  const chargeText = (s) => {
+    if (s.charging == null) return '';
+    if (s.chargingBasis === 'official') return s.charging ? '<span class="on">收費中</span>' : '現在不收費';
+    return s.charging ? '<span class="on">收費時段內</span>' : '非收費時段';
+  };
+
+  // ---------- 畫面 ----------
+  function renderAnswer() {
+    const d = state.data, el = $('#answer');
+    if (!d) return;
+    const { summary: sm, cities } = d;
+    const okCities = cities.filter((c) => c.status === 'ok');
+    const where = state.label ? `${esc(state.label)}附近` : '附近';
+    let html = '';
+    const prim = cities.find((c) => c.key === d.primaryCity);
+    if (!okCities.length || (prim && prim.status !== 'ok' && !(sm.free > 0))) {
+      html = `<p class="big">${where}${radiusText(d.query.radius)}內<br>目前沒有可用的即時空位資料</p>`;
+    } else if (sm.free > 0 && sm.nearest) {
+      html = `<p class="big">${where}${radiusText(d.query.radius)}內有 <b>${sm.free}</b> 格空位</p>
+        <p class="near">最近空位：<strong>${esc(sm.nearest.name)}</strong>，約 ${fmtDist(sm.nearest.dist)}${sm.nearest.level === 'segment' ? '<span class="tag seg">路段級</span>' : ''}</p>
+        <a class="nav-btn" href="${navUrl(sm.nearest.lat, sm.nearest.lon)}" target="_blank" rel="noopener">導航到最近空位</a>`;
+    } else {
+      html = `<p class="big">${where}${radiusText(d.query.radius)}內 <b class="zero">0</b> 格空位</p>`;
+      if (sm.nearestBeyond) {
+        html += `<p class="near">最近的空位在 <strong>${esc(sm.nearestBeyond.name)}</strong>，約 ${fmtDist(sm.nearestBeyond.dist)}</p>
+          <a class="nav-btn" href="${navUrl(sm.nearestBeyond.lat, sm.nearestBeyond.lon)}" target="_blank" rel="noopener">導航到該空位</a>`;
+      } else if (sm.segments === 0) {
+        html += `<p class="near muted">附近沒有提供即時資料的收費路段（可能不在感測範圍或非收費時段）。</p>`;
+      } else {
+        html += `<p class="near muted">3 公里內查無可確認的空位。</p>`;
+      }
+    }
+    const upd = okCities.map((c) => `${c.name}${c.level === 'segment' ? '路段級' : '逐格'}・${hhmm(c.updatedAt) || '—'}`).join('　');
+    html += `<p class="meta">${upd ? `資料時間 ${upd}　` : ''}每分鐘自動更新・查詢於 ${hhmm(d.generatedAt)}</p>`;
+    el.innerHTML = html;
+
+    // 覆蓋範圍提示（只顯示有狀況的縣市）
+    const notes = [];
+    for (const c of cities) {
+      if (c.status === 'ok' && c.level === 'segment' && c.note) notes.push(`${esc(c.note)}。`);
+      else if (c.status === 'no_data') notes.push(`${esc(c.note)}${c.portal ? `：<a href="${c.portal}" target="_blank" rel="noopener">開啟官方查詢</a>` : ''}`);
+      else if (c.status === 'no_key') notes.push(`${c.name}即時資料需透過交通部 TDX 取得，伺服器尚未設定 TDX 金鑰，因此不顯示${c.name}空位。`);
+      else if (c.status === 'unreachable') notes.push(`${c.name}官方資料暫時無法連線，不顯示${c.name}空位。${c.portal ? `<a href="${c.portal}" target="_blank" rel="noopener">官方查詢</a>` : ''}`);
+      if (c.stale) notes.push(`${c.name}資料更新失敗，目前顯示上一次成功的資料（${hhmm(c.updatedAt)}）。`);
+    }
+    $('#notices').innerHTML = notes.map((n) => `<div class="notice">${n}</div>`).join('');
+  }
+
+  function countHtml(s) {
+    if (s.avail == null) return `<b class="unk">未知</b><br><small>共 ${s.total ?? '—'} 格</small>`;
+    const n = s.avail;
+    return `<b class="${n > 0 ? '' : 'zero'}">${n}</b><small> / ${s.total ?? '—'}</small><br><small>剩餘／總格</small>`;
+  }
+
+  function renderList() {
+    const d = state.data, ul = $('#list');
+    if (!d) return;
+    ul.innerHTML = d.segments.map((s, i) => {
+      const go = s.nearestFree || (s.avail > 0 ? { lat: s.lat, lon: s.lon } : null);
+      const info = [s.fee, s.hours, chargeText(s)].filter(Boolean).map((x) => (x.startsWith('<') ? x : esc(x))).join('・');
+      const sensed = s.level === 'spot' && s.sensed != null && s.total && s.sensed < s.total ? `・感測 ${s.sensed} 格` : '';
+      return `<li class="seg" id="seg-${i}">
+        <h3>${esc(s.name)}${s.level === 'segment' ? '<span class="tag seg">路段級</span>' : ''}</h3>
+        <div class="count">${countHtml(s)}</div>
+        <div class="info">${fmtDist(s.nearestFree ? s.nearestFree.dist : s.dist)}・${esc(s.cityName)}${sensed}${info ? `<br>${info}` : ''}</div>
+        ${go ? `<a class="go" href="${navUrl(go.lat, go.lon)}" target="_blank" rel="noopener">導航 ›</a>` : ''}
+      </li>`;
+    }).join('');
+  }
+
+  function renderMap() {
+    if (!map || !state.data) return;
+    const d = state.data;
+    layer.clearLayers();
+    const here = [d.query.lat, d.query.lon];
+    if (meMarker) meMarker.remove();
+    meMarker = L.marker(here, { icon: L.divIcon({ className: '', html: '<div class="me"></div>', iconSize: [18, 18], iconAnchor: [9, 9] }), zIndexOffset: 1000 }).addTo(map);
+    if (circle) circle.remove();
+    circle = L.circle(here, { radius: d.query.radius, color: '#0f766e', weight: 1, fillOpacity: 0.05 }).addTo(map);
+    d.segments.forEach((s, i) => {
+      const n = s.avail;
+      const cls = n == null ? 'unk' : n > 0 ? 'free' : 'full';
+      const pos = s.nearestFree ? [s.nearestFree.lat, s.nearestFree.lon] : [s.lat, s.lon];
+      const m = L.marker(pos, { icon: L.divIcon({ className: '', html: `<div class="pin ${cls}">${n == null ? '?' : n}</div>`, iconSize: [28, 28], iconAnchor: [14, 14] }) });
+      const go = s.nearestFree || (s.avail > 0 ? { lat: s.lat, lon: s.lon } : null);
+      m.bindPopup(`<strong>${esc(s.name)}</strong>${s.level === 'segment' ? '（路段級）' : ''}<br>
+        剩餘 ${n == null ? '未知' : n} / ${s.total ?? '—'} 格・${fmtDist(s.dist)}<br>
+        ${esc(s.fee || '')}${s.hours ? `・${esc(s.hours)}` : ''}<br>
+        ${go ? `<a href="${navUrl(go.lat, go.lon)}" target="_blank" rel="noopener">Google Maps 導航</a>` : ''}`);
+      m.on('click', () => { document.querySelectorAll('.seg.focus').forEach((e) => e.classList.remove('focus')); const li = $(`#seg-${i}`); if (li) li.classList.add('focus'); });
+      m.addTo(layer);
+    });
+    map.setView(here, d.query.radius >= 1000 ? 15 : 16);
+  }
+
+  function renderFoot(sources) {
+    $('#foot').innerHTML = `<details><summary>資料來源與更新頻率</summary><ul>${sources.map((s) =>
+      `<li>${esc(s.name)}：<a href="${s.sourceUrl}" target="_blank" rel="noopener">${esc(s.source)}</a>（${esc(s.freq)}${s.level === 'segment' ? '，路段級' : '，逐格'}）</li>`).join('')}</ul>
+      <p>狀態未知或感測器故障的格位不計為空位。空位可能在你抵達前被停走，請以現場為準。</p></details>`;
+  }
+
+  // ---------- 資料 ----------
+  async function query({ silent } = {}) {
+    if (state.lat == null || state.loading) return;
+    state.loading = true;
+    if (!silent) $('#answer').innerHTML = '<p class="muted">查詢中…</p>';
+    try {
+      const r = await fetch(`api/nearby?lat=${state.lat}&lon=${state.lon}&r=${state.radius}`);
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      state.data = await r.json();
+      renderAnswer(); renderList(); renderMap();
+    } catch (e) {
+      if (!silent || !state.data) $('#answer').innerHTML = `<p class="big">查詢失敗</p><p class="muted">請稍後再試（${esc(e.message)}）</p>`;
+    } finally {
+      state.loading = false;
+    }
+    clearTimeout(state.timer);
+    state.timer = setTimeout(() => { if (!document.hidden) query({ silent: true }); }, REFRESH_MS);
+  }
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && state.data && Date.now() - new Date(state.data.generatedAt) > REFRESH_MS) query({ silent: true }); });
+
+  function setPlace(lat, lon, label) {
+    state.lat = +lat.toFixed(6); state.lon = +lon.toFixed(6); state.label = label || '';
+    const u = new URL(location.href);
+    u.searchParams.set('lat', state.lat); u.searchParams.set('lon', state.lon);
+    if (label) u.searchParams.set('q', label); else u.searchParams.delete('q');
+    history.replaceState(null, '', u);
+    query();
+  }
+
+  function locate() {
+    if (!navigator.geolocation) { $('#answer').innerHTML = '<p class="muted">此瀏覽器不支援定位，請輸入地點或點選下方快捷地點。</p>'; return; }
+    $('#answer').innerHTML = '<p class="muted">正在取得你的位置…</p>';
+    navigator.geolocation.getCurrentPosition(
+      (p) => setPlace(p.coords.latitude, p.coords.longitude, ''),
+      () => { $('#answer').innerHTML = '<p class="muted">無法取得位置（可能未授權定位）。請輸入地點或點選下方快捷地點。</p>'; },
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 30000 },
+    );
+  }
+
+  async function geocode(text) {
+    const m = /^\s*(-?\d+(?:\.\d+)?)\s*[,，\s]\s*(-?\d+(?:\.\d+)?)\s*$/.exec(text);
+    if (m) return { lat: +m[1], lon: +m[2], label: '' };
+    const u = `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&countrycodes=tw&accept-language=zh-TW&q=${encodeURIComponent(text)}`;
+    const r = await fetch(u, { headers: { Accept: 'application/json' } });
+    const j = await r.json();
+    if (!j.length) throw new Error('找不到這個地點');
+    return { lat: +j[0].lat, lon: +j[0].lon, label: text };
+  }
+
+  // ---------- 事件 ----------
+  $('#chips').innerHTML = PLACES.map((p, i) => `<button type="button" data-i="${i}">${p.name}</button>`).join('');
+  $('#chips').addEventListener('click', (e) => { const b = e.target.closest('button'); if (!b) return; const p = PLACES[b.dataset.i]; $('#q').value = ''; setPlace(p.lat, p.lon, p.name); });
+  $('#locBtn').addEventListener('click', () => { $('#q').value = ''; locate(); });
+  $('#searchForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const t = $('#q').value.trim();
+    if (!t) return;
+    $('#q').blur();
+    $('#answer').innerHTML = '<p class="muted">搜尋地點中…</p>';
+    try { const g = await geocode(t); setPlace(g.lat, g.lon, g.label); }
+    catch (err) { $('#answer').innerHTML = `<p class="big">${esc(err.message || '地點搜尋失敗')}</p><p class="muted">可改輸入「緯度,經度」或點選快捷地點。</p>`; }
+  });
+  document.querySelector('.radius').addEventListener('click', (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    document.querySelectorAll('.radius button').forEach((x) => { x.classList.toggle('on', x === b); x.setAttribute('aria-checked', x === b); });
+    state.radius = Number(b.dataset.r); query();
+  });
+
+  fetch('api/sources').then((r) => r.json()).then(renderFoot).catch(() => {});
+
+  // 網址帶座標時直接查（方便分享），否則自動定位
+  const sp = new URLSearchParams(location.search);
+  if (sp.get('lat') && sp.get('lon')) setPlace(Number(sp.get('lat')), Number(sp.get('lon')), sp.get('q') || '');
+  else locate();
+})();
