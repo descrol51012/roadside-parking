@@ -107,6 +107,7 @@ const server = http.createServer(async (req, res) => {
       radius = [300, 500, 1000].includes(radius) ? radius : 500;
       return send(res, 200, await nearby(lat, lon, radius));
     }
+    if (url.pathname === '/healthz') return send(res, 200, { ok: true });
     if (url.pathname === '/api/sources') {
       return send(res, 200, CITIES.map((c) => ({ key: c.key, name: c.name, level: c.level, source: c.source, sourceUrl: c.sourceUrl, freq: c.freq, portal: c.portal || null })));
     }

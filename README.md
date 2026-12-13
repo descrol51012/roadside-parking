@@ -18,6 +18,33 @@ node server.js          # http://localhost:3000
 瀏覽器定位需要 **HTTPS**（localhost 除外）。部署到 Render、Fly.io、Railway、GCP Cloud Run 或自有主機（Nginx 反向代理＋憑證）皆可。
 **建議部署在臺灣境內的主機**：臺中市、高雄市政府站台會阻擋部分境外 IP。
 
+## 部署上線（讓手機直接用）
+
+### 方式一：Render 一鍵部署（免費、最快）
+
+[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/descrol51012/roadside-parking)
+
+1. 點上面按鈕，用 GitHub 帳號登入 Render，授權讀取此 repo。
+2. 畫面會要求填 `TDX_CLIENT_ID`、`TDX_CLIENT_SECRET`（TDX 會員中心「API金鑰內容」那兩個值）。
+3. 按 Apply，約 1–2 分鐘後得到 `https://roadside-parking-xxxx.onrender.com`，手機直接開即可（HTTPS，可定位）。
+
+免費方案閒置 15 分鐘會休眠，下次開啟要等約 30–60 秒喚醒；要常駐可升級付費方案。
+
+### 方式二：Google Cloud Run（臺灣機房 asia-east1，臺中／高雄官方站台較不會擋）
+
+```bash
+gcloud run deploy roadside-parking --source . --region asia-east1 --allow-unauthenticated \
+  --set-env-vars TDX_CLIENT_ID=你的ClientId,TDX_CLIENT_SECRET=你的ClientSecret
+```
+
+### 方式三：任何支援 Docker 的主機
+
+```bash
+docker build -t roadside-parking .
+docker run -p 8080:8080 -e TDX_CLIENT_ID=... -e TDX_CLIENT_SECRET=... roadside-parking
+```
+前面加 Nginx／Caddy 提供 HTTPS（瀏覽器定位需要 HTTPS）。健康檢查路徑：`/healthz`。
+
 ## 資料來源與更新頻率
 
 | 縣市 | 來源 | 粒度 | 更新頻率 | 本服務快取 |

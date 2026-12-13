@@ -1,0 +1,17 @@
+# Render Blueprint：一鍵部署 https://render.com/deploy?repo=https://github.com/descrol51012/roadside-parking
+services:
+  - type: web
+    name: roadside-parking
+    runtime: node
+    region: singapore        # 離臺灣最近的 Render 區域
+    plan: free
+    buildCommand: "true"     # 無外部套件，不需安裝
+    startCommand: node server.js
+    healthCheckPath: /healthz
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: TDX_CLIENT_ID
+        sync: false          # 部署時在畫面上填入
+      - key: TDX_CLIENT_SECRET
+        sync: false
