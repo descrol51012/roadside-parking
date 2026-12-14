@@ -4,12 +4,11 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
-const { CITIES, cityForPoint, primaryCity } = require('./lib/cities');
-const { haversine } = require('./lib/util');
+const { CITIES, cityForPoint } = require('./lib/cities');
+const Nearby = require('./public/nearby');
 
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC = path.join(__dirname, 'public');
-const FAR = 3000; // 範圍內無空位時，最遠找到 3 公里
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.png': 'image/png', '.svg': 'image/svg+xml', '.json': 'application/json; charset=utf-8', '.webmanifest': 'application/manifest+json' };
 
 // ---- 快取：每個縣市一份，到期才重抓；同時間只發一次請求 ----
@@ -35,60 +34,7 @@ async function loadCity(city) {
 async function nearby(lat, lon, radius) {
   const targets = cityForPoint(lat, lon, radius);
   const results = await Promise.all(targets.map(async (city) => ({ city, data: await loadCity(city) })));
-  const segments = [];
-  const cities = [];
-  let nearestAny = null;
-  for (const { city, data } of results) {
-    cities.push({
-      key: city.key, name: city.name, level: data.level || city.level, status: data.status,
-      stale: !!data.stale, error: data.error || null, note: data.note || null,
-      source: data.source || city.source, sourceUrl: city.sourceUrl, freq: data.freq || city.freq,
-      portal: city.portal || null, updatedAt: data.updatedAt || null,
-    });
-    for (const s of data.segments || []) {
-      const d = haversine(lat, lon, s.lat, s.lon);
-      if (d > FAR + 2000) continue;
-      // 逐格資料：用每一格算距離與空位；路段級：用路段代表點
-      let freeIn = 0, nearestFree = null, minD = d;
-      const consider = (flat, flon, fd, n) => {
-        if (fd <= radius) freeIn += n;
-        if (!nearestFree || fd < nearestFree.dist) nearestFree = { lat: flat, lon: flon, dist: Math.round(fd) };
-      };
-      if (s.cells && s.cells.length) {
-        for (const [clat, clon, st] of s.cells) {
-          const cd = haversine(lat, lon, clat, clon);
-          if (cd < minD) minD = cd;
-          if (st === 1) consider(clat, clon, cd, 1);
-        }
-        if (s.freeNoCoord) consider(s.lat, s.lon, d, s.freeNoCoord); // 空位但該格無座標：以路段代表點計
-      } else if (s.avail != null && s.avail > 0) {
-        consider(s.lat, s.lon, d, s.avail);
-      }
-      const seg = {
-        id: s.id, city: city.key, cityName: city.name, name: s.name, lat: s.lat, lon: s.lon,
-        dist: Math.round(minD), total: s.total ?? null, avail: s.avail ?? null, freeInRange: freeIn,
-        sensed: s.sensed ?? null, fee: s.fee || null, hours: s.hours || null, charging: s.charging ?? null, chargingBasis: s.chargingBasis || null,
-        level: s.level || data.level || city.level, updatedAt: s.updatedAt || data.updatedAt || null, nearestFree,
-      };
-      if (nearestFree && nearestFree.dist <= FAR && (!nearestAny || nearestFree.dist < nearestAny.dist)) {
-        nearestAny = { name: seg.name, city: seg.cityName, level: seg.level, ...nearestFree };
-      }
-      if (minD <= radius) segments.push(seg);
-    }
-  }
-  segments.sort((a, b) => (b.freeInRange > 0) - (a.freeInRange > 0) || (a.freeInRange > 0 ? a.nearestFree.dist - b.nearestFree.dist : a.dist - b.dist));
-  const free = segments.reduce((n, s) => n + s.freeInRange, 0);
-  return {
-    query: { lat, lon, radius }, generatedAt: new Date().toISOString(), cities,
-    primaryCity: (primaryCity(lat, lon) || {}).key || null,
-    summary: {
-      free, segments: segments.length, segmentsWithData: segments.filter((s) => s.avail != null).length,
-      // 範圍內最近空位；範圍內沒有時，提供 3 公里內最近的空位
-      nearest: nearestAny && nearestAny.dist <= radius ? nearestAny : null,
-      nearestBeyond: nearestAny && nearestAny.dist > radius ? nearestAny : null,
-    },
-    segments,
-  };
+  return Nearby.compute(lat, lon, radius, results, CITIES);
 }
 
 function send(res, code, body, type = 'application/json; charset=utf-8') {

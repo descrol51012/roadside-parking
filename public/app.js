@@ -63,7 +63,7 @@
       }
     }
     const upd = okCities.map((c) => `${c.name}${c.level === 'segment' ? '路段級' : '逐格'}・${hhmm(c.updatedAt) || '—'}`).join('　');
-    html += `<p class="meta">${upd ? `資料時間 ${upd}　` : ''}每分鐘自動更新・查詢於 ${hhmm(d.generatedAt)}</p>`;
+    html += `<p class="meta">${upd ? `資料時間 ${upd}　` : ''}${d.snapshotAt ? `資料快照 ${hhmm(d.snapshotAt)}（約每 5–15 分鐘更新）` : '每分鐘自動更新'}・查詢於 ${hhmm(d.generatedAt)}</p>`;
     el.innerHTML = html;
 
     // 覆蓋範圍提示（只顯示有狀況的縣市）
@@ -76,6 +76,10 @@
       else if (c.status === 'no_key') notes.push(`${c.name}即時資料需透過交通部 TDX 取得，伺服器尚未設定 TDX 金鑰，因此不顯示${c.name}空位。`);
       else if (c.status === 'unreachable') notes.push(`${c.name}官方資料暫時無法連線，不顯示${c.name}空位。${c.portal ? `<a href="${c.portal}" target="_blank" rel="noopener">官方查詢</a>` : ''}`);
       if (c.stale) notes.push(`${c.name}資料更新失敗，目前顯示上一次成功的資料（${hhmm(c.updatedAt)}）。`);
+    }
+    if (d.snapshotAt) {
+      const age = (Date.now() - new Date(d.snapshotAt)) / 60000;
+      if (age > 30) notes.unshift(`資料快照已 ${Math.round(age)} 分鐘未更新（排程延遲），空位可能已變動。`);
     }
     $('#notices').innerHTML = notes.map((n) => `<div class="notice">${n}</div>`).join('');
   }
@@ -134,14 +138,57 @@
   }
 
   // ---------- 資料 ----------
+  // ---------- 資料取得：有後端用 API；部署在靜態主機（GitHub Pages）時讀快照檔自行計算 ----------
+  let mode = null; // 'api' | 'static'
+  const snap = { index: null, at: 0, files: {} };
+  async function detectMode() {
+    if (mode) return mode;
+    if (/\.github\.io$/.test(location.hostname)) return (mode = 'static');
+    try {
+      const r = await fetch('api/sources');
+      const j = r.ok && /json/.test(r.headers.get('content-type') || '') ? await r.json() : null;
+      if (Array.isArray(j)) { mode = 'api'; renderFoot(j); return mode; }
+    } catch { /* 改用靜態模式 */ }
+    mode = 'static';
+    return mode;
+  }
+  async function loadIndex() {
+    if (snap.index && Date.now() - snap.at < 50 * 1000) return snap.index;
+    const r = await fetch(`data/index.json?t=${Date.now()}`, { cache: 'no-store' });
+    if (!r.ok) throw new Error(`資料檔 HTTP ${r.status}`);
+    snap.index = await r.json(); snap.at = Date.now();
+    if (!snap.footDone) { renderFoot(snap.index.cities); snap.footDone = true; }
+    return snap.index;
+  }
+  async function loadCityFile(key, version) {
+    const f = snap.files[key];
+    if (f && f.version === version) return f.data;
+    const r = await fetch(`data/${key}.json?v=${encodeURIComponent(version)}`, { cache: 'no-store' });
+    if (!r.ok) throw new Error(`資料檔 HTTP ${r.status}`);
+    const data = await r.json();
+    snap.files[key] = { version, data };
+    return data;
+  }
+  async function fetchNearby(lat, lon, radius) {
+    if ((await detectMode()) === 'api') {
+      const r = await fetch(`api/nearby?lat=${lat}&lon=${lon}&r=${radius}`);
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      return r.json();
+    }
+    const idx = await loadIndex();
+    const targets = Nearby.citiesForPoint(idx.cities, lat, lon, radius);
+    const results = await Promise.all(targets.map(async (city) => ({ city, data: await loadCityFile(city.key, idx.generatedAt) })));
+    const out = Nearby.compute(lat, lon, radius, results, idx.cities);
+    out.snapshotAt = idx.generatedAt;
+    return out;
+  }
+
   async function query({ silent } = {}) {
     if (state.lat == null || state.loading) return;
     state.loading = true;
     if (!silent) $('#answer').innerHTML = '<p class="muted">查詢中…</p>';
     try {
-      const r = await fetch(`api/nearby?lat=${state.lat}&lon=${state.lon}&r=${state.radius}`);
-      if (!r.ok) throw new Error(`HTTP ${r.status}`);
-      state.data = await r.json();
+      state.data = await fetchNearby(state.lat, state.lon, state.radius);
       renderAnswer(); renderList(); renderMap();
     } catch (e) {
       if (!silent || !state.data) $('#answer').innerHTML = `<p class="big">查詢失敗</p><p class="muted">請稍後再試（${esc(e.message)}）</p>`;
@@ -201,7 +248,7 @@
     state.radius = Number(b.dataset.r); query();
   });
 
-  fetch('api/sources').then((r) => r.json()).then(renderFoot).catch(() => {});
+  detectMode().then((m) => { if (m === 'static') loadIndex().catch(() => {}); });
 
   // 網址帶座標時直接查（方便分享），否則自動定位
   const sp = new URLSearchParams(location.search);

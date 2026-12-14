@@ -1,0 +1,46 @@
+# 每 5 分鐘抓一次六都路邊停車資料，與前端一起發布到 GitHub Pages
+# 需在 Settings → Secrets and variables → Actions 設定 TDX_CLIENT_ID、TDX_CLIENT_SECRET
+name: 更新停車資料並發布
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"   # GitHub 排程最短 5 分鐘，尖峰時常延遲數分鐘
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build-deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: 抓取六都資料快照
+        env:
+          TDX_CLIENT_ID: ${{ secrets.TDX_CLIENT_ID }}
+          TDX_CLIENT_SECRET: ${{ secrets.TDX_CLIENT_SECRET }}
+        run: |
+          mkdir -p _site
+          cp -r public/. _site/
+          node tools/snapshot.js _site
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+      - id: deployment
+        uses: actions/deploy-pages@v4

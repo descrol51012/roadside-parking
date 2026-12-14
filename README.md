@@ -20,6 +20,17 @@ node server.js          # http://localhost:3000
 
 ## 部署上線（讓手機直接用）
 
+### 方式零：GitHub Pages（免費、不用另外開主機）
+
+`.github/workflows/pages.yml` 每 5 分鐘抓一次六都資料存成 `data/*.json`，連同前端發布到 GitHub Pages；手機開 `https://<帳號>.github.io/roadside-parking/` 即可，前端在瀏覽器內算附近空位。
+
+1. repo 需為 **Public**（免費帳號的 Pages 只支援公開 repo；公開 repo 的 Actions 不計分鐘數）。
+2. Settings → Secrets and variables → Actions → 新增 `TDX_CLIENT_ID`、`TDX_CLIENT_SECRET`。
+3. Settings → Pages → Source 選 **GitHub Actions**。
+4. Actions 分頁手動執行一次「更新停車資料並發布」。
+
+限制：資料約每 5–15 分鐘更新（GitHub 排程最短 5 分鐘，尖峰常延遲）；超過 30 分鐘沒更新時畫面會提示。要每分鐘更新請用下方有後端的方式。
+
 ### 方式一：Render 一鍵部署（免費、最快）
 
 [![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/descrol51012/roadside-parking)
