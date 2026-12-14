@@ -29,7 +29,18 @@ node server.js          # http://localhost:3000
 3. Settings → Pages → Source 選 **GitHub Actions**。
 4. Actions 分頁手動執行一次「更新停車資料並發布」。
 
-限制：資料約每 5–15 分鐘更新（GitHub 排程最短 5 分鐘，尖峰常延遲）；超過 30 分鐘沒更新時畫面會提示。要每分鐘更新請用下方有後端的方式。
+限制：GitHub 內建排程**不保證執行**（實測上線後 2 小時內一次都沒觸發），超過 30 分鐘沒更新時畫面會提示。
+
+**建議加外部排程，讓更新穩定在每 5 分鐘：**
+1. GitHub → Settings（個人）→ Developer settings → Personal access tokens → Fine-grained tokens → Generate：Repository access 只選本 repo，Permissions → Actions 設 **Read and write**，其餘不給。
+2. 到 [cron-job.org](https://cron-job.org)（免費）建立排程：每 5 分鐘，
+   - URL：`https://api.github.com/repos/descrol51012/roadside-parking/actions/workflows/pages.yml/dispatches`
+   - Method：`POST`
+   - Headers：`Authorization: Bearer <剛建立的 token>`、`Accept: application/vnd.github+json`
+   - Body：`{"ref":"main"}`
+3. 儲存後看 GitHub Actions 分頁是否每 5 分鐘出現一次 `workflow_dispatch` 執行。
+
+要每分鐘更新請用下方有後端的方式。
 
 ### 方式一：Render 一鍵部署（免費、最快）
 
