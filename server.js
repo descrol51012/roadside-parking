@@ -11,12 +11,13 @@ const PORT = Number(process.env.PORT || 3000);
 const PUBLIC = path.join(__dirname, 'public');
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.png': 'image/png', '.svg': 'image/svg+xml', '.json': 'application/json; charset=utf-8', '.webmanifest': 'application/manifest+json' };
 
-// ---- 快取：每個縣市一份，到期才重抓；同時間只發一次請求 ----
+// ---- 快取：每個縣市一份；同時間只發一次請求 ----
+// 過期不久（< ttl × STALE_FACTOR）的資料先直接回傳、背景重抓（stale-while-revalidate），
+// 避免使用者等官方站台回應（臺北首查約 15 秒、臺中約 12 秒）；畫面上的資料時間照實顯示。
+const STALE_FACTOR = 5;
 const cache = new Map();
-async function loadCity(city) {
+function refresh(city) {
   const c = cache.get(city.key);
-  const now = Date.now();
-  if (c && c.data && now - c.at < city.ttl * 1000) return c.data;
   if (c && c.pending) return c.pending;
   const pending = city.load()
     .then((data) => { cache.set(city.key, { at: Date.now(), data }); return data; })
@@ -29,6 +30,13 @@ async function loadCity(city) {
     });
   cache.set(city.key, { ...(c || {}), pending });
   return pending;
+}
+async function loadCity(city) {
+  const c = cache.get(city.key);
+  const age = c && c.data ? Date.now() - c.at : Infinity;
+  if (age < city.ttl * 1000) return c.data;
+  if (age < city.ttl * 1000 * STALE_FACTOR) { refresh(city); return c.data; }
+  return refresh(city);
 }
 
 async function nearby(lat, lon, radius) {
