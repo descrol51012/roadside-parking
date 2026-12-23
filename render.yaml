@@ -5,6 +5,7 @@ services:
     runtime: node
     region: singapore        # 離臺灣最近的 Render 區域
     plan: free
+    autoDeploy: true         # main 有新 commit 就自動部署
     buildCommand: "true"     # 無外部套件，不需安裝
     startCommand: node server.js
     healthCheckPath: /healthz
