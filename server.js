@@ -20,12 +20,21 @@ function refresh(city) {
   const c = cache.get(city.key);
   if (c && c.pending) return c.pending;
   const pending = city.load()
-    .then((data) => { cache.set(city.key, { at: Date.now(), data }); return data; })
+    .then((data) => {
+      // 來源暫時回傳空資料（例如 TDX 高雄偶發 0 筆）：30 分鐘內有成功資料就沿用並標示，不切成「無資料」
+      if (data.status !== 'ok' && c && c.data && c.data.status === 'ok' && Date.now() - (c.okAt || c.at) < 30 * 60 * 1000) {
+        const prev = { ...c.data, stale: true, error: data.error || '來源暫時沒有回傳資料' };
+        cache.set(city.key, { at: Date.now() - (city.ttl - 20) * 1000, okAt: c.okAt || c.at, data: prev });
+        return prev;
+      }
+      cache.set(city.key, { at: Date.now(), okAt: data.status === 'ok' ? Date.now() : undefined, data });
+      return data;
+    })
     .catch((err) => {
       const data = { status: err && err.code === 'no_key' ? 'no_key' : 'unreachable', error: String(err && err.message || err), segments: [] };
       // 失敗時若有上一份成功資料，回傳舊資料並標示；否則回傳無法連線
       const prev = c && c.data && c.data.status === 'ok' ? { ...c.data, stale: true, error: data.error } : data;
-      cache.set(city.key, { at: Date.now() - (city.ttl - 20) * 1000, data: prev });
+      cache.set(city.key, { at: Date.now() - (city.ttl - 20) * 1000, okAt: c && (c.okAt || c.at), data: prev });
       return prev;
     });
   cache.set(city.key, { ...(c || {}), pending });
