@@ -14,6 +14,8 @@
 
   // ---------- 地圖（載入失敗時隱藏，清單照常） ----------
   let map = null, layer = null, meMarker = null, circle = null;
+  const markers = new Map(); // 路段 key → 地圖標記（清單與地圖連動用）
+  const segKey = (s) => `${s.city}:${s.id}`;
   try {
     if (window.L && !window.__noLeaflet) {
       map = L.map('map', { zoomControl: false, attributionControl: true }).setView([25.04, 121.55], 15);
@@ -97,7 +99,8 @@
       const go = s.nearestFree || (s.avail > 0 ? { lat: s.lat, lon: s.lon } : null);
       const info = [s.fee, s.hours, chargeText(s)].filter(Boolean).map((x) => (x.startsWith('<') ? x : esc(x))).join('・');
       const sensed = s.level === 'spot' && s.sensed != null && s.total && s.sensed < s.total ? `・感測 ${s.sensed} 格` : '';
-      return `<li class="seg" id="seg-${i}">
+      const key = segKey(s);
+      return `<li class="seg${key === state.focusKey ? ' focus' : ''}" id="seg-${i}" data-key="${esc(key)}" tabindex="0" role="button" aria-label="${esc(s.name)}，在地圖上顯示">
         <h3>${esc(s.name)}${s.level === 'segment' ? '<span class="tag seg">路段級</span>' : ''}</h3>
         <div class="count">${countHtml(s)}</div>
         <div class="info">${fmtDist(s.nearestFree ? s.nearestFree.dist : s.dist)}・${esc(s.cityName)}${sensed}${info ? `<br>${info}` : ''}</div>
@@ -110,6 +113,8 @@
     if (!map || !state.data) return;
     const d = state.data;
     layer.clearLayers();
+    markers.clear();
+    const reopen = state.popupKey;
     const here = [d.query.lat, d.query.lon];
     if (meMarker) meMarker.remove();
     meMarker = L.marker(here, { icon: L.divIcon({ className: '', html: '<div class="me"></div>', iconSize: [18, 18], iconAnchor: [9, 9] }), zIndexOffset: 1000 }).addTo(map);
@@ -125,11 +130,40 @@
         剩餘 ${n == null ? '未知' : n} / ${s.total ?? '—'} 格・${fmtDist(s.dist)}<br>
         ${esc(s.fee || '')}${s.hours ? `・${esc(s.hours)}` : ''}<br>
         ${go ? `<a href="${navUrl(go.lat, go.lon)}" target="_blank" rel="noopener">Google Maps 導航</a>` : ''}`);
-      m.on('click', () => { document.querySelectorAll('.seg.focus').forEach((e) => e.classList.remove('focus')); const li = $(`#seg-${i}`); if (li) li.classList.add('focus'); });
+      const key = segKey(s);
+      // 點標記 → 清單標示並捲動到該路段卡片
+      m.on('click', () => { setFocus(key); const li = document.querySelector(`.seg[data-key="${CSS.escape(key)}"]`); if (li) li.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); });
+      m.on('popupopen', () => { state.popupKey = key; });
+      m.on('popupclose', () => { if (state.popupKey === key) state.popupKey = null; });
       m.addTo(layer);
+      markers.set(key, m);
     });
-    map.fitBounds(circle.getBounds(), { padding: [8, 8] });
+    // 自動更新時不改變使用者正在看的位置與彈出視窗
+    if (!state.keepView) map.fitBounds(circle.getBounds(), { padding: [8, 8] });
+    if (reopen && markers.has(reopen)) markers.get(reopen).openPopup();
   }
+
+  function setFocus(key) {
+    state.focusKey = key;
+    document.querySelectorAll('.seg').forEach((e) => e.classList.toggle('focus', e.dataset.key === key));
+  }
+  // 點清單卡片 → 地圖移到該標記並開啟彈出視窗
+  function showOnMap(key) {
+    setFocus(key);
+    const m = markers.get(key);
+    if (!map || !m) return;
+    $('#map').scrollIntoView({ behavior: 'smooth', block: 'center' });
+    map.setView(m.getLatLng(), Math.max(map.getZoom(), 17), { animate: true });
+    m.openPopup();
+  }
+  $('#list').addEventListener('click', (e) => {
+    if (e.target.closest('a')) return; // 導航連結照常開啟
+    const li = e.target.closest('.seg'); if (li) showOnMap(li.dataset.key);
+  });
+  $('#list').addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    const li = e.target.closest('.seg'); if (li && !e.target.closest('a')) { e.preventDefault(); showOnMap(li.dataset.key); }
+  });
 
   function renderFoot(sources) {
     $('#foot').innerHTML = `<details><summary>資料來源與更新頻率</summary><ul>${sources.map((s) =>
@@ -189,6 +223,8 @@
     if (!silent) $('#answer').innerHTML = '<p class="muted">查詢中…</p>';
     try {
       state.data = await fetchNearby(state.lat, state.lon, state.radius);
+      state.keepView = !!silent;
+      if (!silent) { state.focusKey = null; state.popupKey = null; }
       renderAnswer(); renderList(); renderMap();
     } catch (e) {
       if (!silent || !state.data) $('#answer').innerHTML = `<p class="big">查詢失敗</p><p class="muted">請稍後再試（${esc(e.message)}）</p>`;

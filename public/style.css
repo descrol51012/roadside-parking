@@ -50,7 +50,9 @@ main { max-width: 720px; margin: 0 auto; padding: 12px 12px calc(env(safe-area-i
 .seg .info { font-size: 13px; color: var(--muted); line-height: 1.5; }
 .seg .info .on { color: var(--warn); font-weight: 600; }
 .seg .go { grid-column: 1 / -1; justify-self: start; margin-top: 4px; font-size: 14px; color: var(--brand); font-weight: 600; text-decoration: none; }
-.seg.focus { outline: 2px solid var(--brand); }
+.seg { cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.seg:focus-visible, .seg.focus { outline: 2px solid var(--brand); outline-offset: -2px; }
+.seg:active { background: #f0fdfa; }
 
 .foot { margin-top: 16px; font-size: 12px; color: var(--muted); line-height: 1.6; }
 .foot details summary { cursor: pointer; }
