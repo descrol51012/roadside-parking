@@ -40,7 +40,17 @@ function refresh(city) {
   cache.set(city.key, { ...(c || {}), pending });
   return pending;
 }
+// 最近 6 小時有人查過的縣市，每 4 分鐘在背景先更新，讓下一次查詢不必等官方站台（臺北約 14 秒）
+const WARM_MS = 4 * 60 * 1000, WARM_KEEP_MS = 6 * 60 * 60 * 1000;
+const lastUsed = new Map();
+setInterval(() => {
+  for (const city of CITIES) {
+    const t = lastUsed.get(city.key);
+    if (t && Date.now() - t < WARM_KEEP_MS) refresh(city);
+  }
+}, WARM_MS).unref();
 async function loadCity(city) {
+  lastUsed.set(city.key, Date.now());
   const c = cache.get(city.key);
   const age = c && c.data ? Date.now() - c.at : Infinity;
   if (age < city.ttl * 1000) return c.data;

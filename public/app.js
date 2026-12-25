@@ -10,7 +10,8 @@
     { name: '高雄車站', lat: 22.6394, lon: 120.3025 },
   ];
   const REFRESH_MS = 60 * 1000;
-  const state = { lat: null, lon: null, label: '', radius: 500, data: null, timer: null, loading: false };
+  const state = { lat: null, lon: null, label: '', radius: 500, data: null, timer: null, loading: false,
+    onlyFree: (() => { try { return localStorage.getItem('onlyFree') === '1'; } catch { return false; } })() };
 
   // ---------- 地圖（載入失敗時隱藏，清單照常） ----------
   let map = null, layer = null, meMarker = null, circle = null;
@@ -48,13 +49,13 @@
     let html = '';
     const prim = cities.find((c) => c.key === d.primaryCity);
     if (!okCities.length || (prim && prim.status !== 'ok' && !(sm.free > 0))) {
-      html = `<p class="big">${where}${radiusText(d.query.radius)}內<br>目前沒有可用的即時空位資料</p>`;
+      html = `<p class="where">${where} ${radiusText(d.query.radius)}內</p><p class="big">目前沒有可用的即時空位資料</p>`;
     } else if (sm.free > 0 && sm.nearest) {
-      html = `<p class="big">${where}${radiusText(d.query.radius)}內有 <b>${sm.free}</b> 格空位</p>
-        <p class="near">最近空位：<strong>${esc(sm.nearest.name)}</strong>，約 ${fmtDist(sm.nearest.dist)}${sm.nearest.level === 'segment' ? '<span class="tag seg">路段級</span>' : ''}</p>
+      html = `<p class="where">${where} ${radiusText(d.query.radius)}內</p><p class="big"><b>${sm.free}</b> 格空位${deltaHtml(sm.free, state.prevFree)}</p>
+        <p class="near">最近空位：<strong>${esc(sm.nearest.name)}</strong>，約 ${fmtDist(sm.nearest.dist)}${sm.nearest.level === 'segment' ? '<span class="tag lvl">路段級</span>' : ''}</p>
         <a class="nav-btn" href="${navUrl(sm.nearest.lat, sm.nearest.lon)}" target="_blank" rel="noopener">導航到最近空位</a>`;
     } else {
-      html = `<p class="big">${where}${radiusText(d.query.radius)}內 <b class="zero">0</b> 格空位</p>`;
+      html = `<p class="where">${where} ${radiusText(d.query.radius)}內</p><p class="big"><b class="zero">0</b> 格空位${deltaHtml(0, state.prevFree)}</p>`;
       if (sm.nearestBeyond) {
         html += `<p class="near">最近的空位在 <strong>${esc(sm.nearestBeyond.name)}</strong>，約 ${fmtDist(sm.nearestBeyond.dist)}</p>
           <a class="nav-btn" href="${navUrl(sm.nearestBeyond.lat, sm.nearestBeyond.lon)}" target="_blank" rel="noopener">導航到該空位</a>`;
@@ -64,8 +65,8 @@
         html += `<p class="near muted">3 公里內查無可確認的空位。</p>`;
       }
     }
-    const upd = okCities.map((c) => `${c.name}${c.level === 'segment' ? '路段級' : '逐格'}・${hhmm(c.updatedAt) || '—'}`).join('　');
-    html += `<p class="meta">${upd ? `資料時間 ${upd}　` : ''}${d.snapshotAt ? `資料快照 ${hhmm(d.snapshotAt)}（約每 5–15 分鐘更新）` : '每分鐘自動更新'}・查詢於 ${hhmm(d.generatedAt)}</p>`;
+    const upd = okCities.map((c) => `${c.name.replace(/市$/, '')} ${hhmm(c.updatedAt) || '—'}`).join('・');
+    html += `<p class="meta">${upd ? `資料時間 ${upd}` : ''}${d.snapshotAt ? `｜快照 ${hhmm(d.snapshotAt)}` : '｜每分鐘自動更新'}</p>`;
     el.innerHTML = html;
 
     // 覆蓋範圍提示（只顯示有狀況的縣市）
@@ -86,24 +87,36 @@
     $('#notices').innerHTML = notes.map((n) => `<div class="notice">${n}</div>`).join('');
   }
 
+  // 與上一次自動更新比較的增減（換地點或半徑時重算）
+  function deltaHtml(now, prev) {
+    if (prev == null || now == null || now === prev) return '';
+    const d = now - prev;
+    return `<span class="delta ${d > 0 ? 'up' : 'down'}" title="與上次更新相比">${d > 0 ? '↑' : '↓'}${Math.abs(d)}</span>`;
+  }
   function countHtml(s) {
     if (s.avail == null) return `<b class="unk">未知</b><br><small>共 ${s.total ?? '—'} 格</small>`;
     const n = s.avail;
-    return `<b class="${n > 0 ? '' : 'zero'}">${n}</b><small> / ${s.total ?? '—'}</small><br><small>剩餘／總格</small>`;
+    const prev = state.prevAvail ? state.prevAvail.get(segKey(s)) : null;
+    return `<b class="${n > 0 ? '' : 'zero'}">${n}</b><small> / ${s.total ?? '—'}</small>${deltaHtml(n, prev)}<br><small>剩餘／總格</small>`;
   }
 
   function renderList() {
     const d = state.data, ul = $('#list');
     if (!d) return;
-    ul.innerHTML = d.segments.map((s, i) => {
+    const nFree = d.segments.filter((s) => s.avail > 0).length;
+    $('#listbar').innerHTML = d.segments.length ? `<span>${d.segments.length} 個路段・${nFree} 個有空位</span>
+      <button type="button" id="onlyFree" class="toggle" aria-pressed="${state.onlyFree}">只看有空位</button>` : '';
+    const list = visibleSegments();
+    if (state.onlyFree && !list.length && d.segments.length) { ul.innerHTML = '<li class="empty">目前範圍內沒有有空位的路段</li>'; return; }
+    ul.innerHTML = list.map((s, i) => {
       const go = s.nearestFree || (s.avail > 0 ? { lat: s.lat, lon: s.lon } : null);
-      const info = [s.fee, s.hours, chargeText(s)].filter(Boolean).map((x) => (x.startsWith('<') ? x : esc(x))).join('・');
+      const info = [chargeText(s), s.fee, s.hours].filter(Boolean).map((x) => (x.startsWith('<') ? x : esc(x))).join('・');
       const sensed = s.level === 'spot' && s.sensed != null && s.total && s.sensed < s.total ? `・感測 ${s.sensed} 格` : '';
       const key = segKey(s);
       return `<li class="seg${key === state.focusKey ? ' focus' : ''}" id="seg-${i}" data-key="${esc(key)}" tabindex="0" role="button" aria-label="${esc(s.name)}，在地圖上顯示">
-        <h3>${esc(s.name)}${s.level === 'segment' ? '<span class="tag seg">路段級</span>' : ''}</h3>
+        <h3>${esc(s.name)}${s.level === 'segment' ? '<span class="tag lvl">路段級</span>' : ''}</h3>
         <div class="count">${countHtml(s)}</div>
-        <div class="info">${fmtDist(s.nearestFree ? s.nearestFree.dist : s.dist)}・${esc(s.cityName)}${sensed}${info ? `<br>${info}` : ''}</div>
+        <div class="info">${fmtDist(s.nearestFree ? s.nearestFree.dist : s.dist)}・${esc(s.cityName)}${sensed}${info ? `<span class="fare">${info}</span>` : ''}</div>
         ${go ? `<a class="go" href="${navUrl(go.lat, go.lon)}" target="_blank" rel="noopener">導航 ›</a>` : ''}
       </li>`;
     }).join('');
@@ -120,7 +133,7 @@
     meMarker = L.marker(here, { icon: L.divIcon({ className: '', html: '<div class="me"></div>', iconSize: [18, 18], iconAnchor: [9, 9] }), zIndexOffset: 1000 }).addTo(map);
     if (circle) circle.remove();
     circle = L.circle(here, { radius: d.query.radius, color: '#0f766e', weight: 1, fillOpacity: 0.05 }).addTo(map);
-    d.segments.forEach((s, i) => {
+    visibleSegments().forEach((s, i) => {
       const n = s.avail;
       const cls = n == null ? 'unk' : n > 0 ? 'free' : 'full';
       const pos = s.nearestFree ? [s.nearestFree.lat, s.nearestFree.lon] : [s.lat, s.lon];
@@ -142,6 +155,17 @@
     if (!state.keepView) map.fitBounds(circle.getBounds(), { padding: [8, 8] });
     if (reopen && markers.has(reopen)) markers.get(reopen).openPopup();
   }
+
+  function visibleSegments() {
+    const segs = state.data ? state.data.segments : [];
+    return state.onlyFree ? segs.filter((s) => s.avail > 0) : segs;
+  }
+  $('#listbar').addEventListener('click', (e) => {
+    if (!e.target.closest('#onlyFree')) return;
+    state.onlyFree = !state.onlyFree;
+    try { localStorage.setItem('onlyFree', state.onlyFree ? '1' : ''); } catch {}
+    state.keepView = true; renderList(); renderMap();
+  });
 
   function setFocus(key) {
     state.focusKey = key;
@@ -222,7 +246,12 @@
     state.loading = true;
     if (!silent) $('#answer').innerHTML = '<p class="muted">查詢中…</p>';
     try {
-      state.data = await fetchNearby(state.lat, state.lon, state.radius);
+      const next = await fetchNearby(state.lat, state.lon, state.radius);
+      // 自動更新時記下上一次的空位數，用來顯示 ↑↓；換地點／半徑則不比較
+      const old = silent && state.data;
+      state.prevFree = old && old.summary ? old.summary.free : null;
+      state.prevAvail = old ? new Map(old.segments.filter((s) => s.avail != null).map((s) => [segKey(s), s.avail])) : null;
+      state.data = next;
       state.keepView = !!silent;
       if (!silent) { state.focusKey = null; state.popupKey = null; }
       renderAnswer(); renderList(); renderMap();
