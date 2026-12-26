@@ -75,3 +75,14 @@ main { max-width: 720px; margin: 0 auto; padding: 12px 12px calc(env(safe-area-i
 .toggle[aria-pressed="true"] { background: var(--brand); border-color: var(--brand); color: #fff; font-weight: 600; }
 .list .empty { background: var(--card); border-radius: 14px; padding: 16px; text-align: center; color: var(--muted); font-size: 14px; }
 .seg .go { min-height: 32px; display: inline-flex; align-items: center; }
+.chips button.recent { background: #f0fdfa; border-color: #99f6e4; color: var(--brand); }
+.chips button.recent::before { content: "↺ "; }
+.chips button.clear { border-style: dashed; color: var(--muted); }
+.answer .tips { margin: 8px 0 0; padding-left: 20px; font-size: 15px; line-height: 1.7; color: var(--ink); }
+/* 卡片緊湊化：導航按鈕移到右下，不再獨占一行 */
+.seg { grid-template-areas: "name count" "info go"; align-items: center; }
+.seg h3 { grid-area: name; }
+.seg .count { grid-area: count; grid-row: auto; white-space: nowrap; }
+.seg .info { grid-area: info; }
+.seg .go { grid-area: go; grid-column: auto; justify-self: end; align-self: end; white-space: nowrap; margin-top: 2px; min-height: 36px; padding: 0 14px;
+  border: 1px solid var(--brand); border-radius: 18px; }

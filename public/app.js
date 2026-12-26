@@ -48,7 +48,10 @@
     const where = state.label ? `${esc(state.label)}附近` : '附近';
     let html = '';
     const prim = cities.find((c) => c.key === d.primaryCity);
-    if (!okCities.length || (prim && prim.status !== 'ok' && !(sm.free > 0))) {
+    if (!cities.length) {
+      html = `<p class="where">${where} ${radiusText(d.query.radius)}內</p><p class="big">這裡不在六都即時資料範圍內</p>
+        <p class="near muted">目前支援臺北、新北、桃園、臺中、臺南、高雄的路邊停車格。</p>`;
+    } else if (!okCities.length || (prim && prim.status !== 'ok' && !(sm.free > 0))) {
       html = `<p class="where">${where} ${radiusText(d.query.radius)}內</p><p class="big">目前沒有可用的即時空位資料</p>`;
     } else if (sm.free > 0 && sm.nearest) {
       html = `<p class="where">${where} ${radiusText(d.query.radius)}內</p><p class="big"><b>${sm.free}</b> 格空位${deltaHtml(sm.free, state.prevFree)}</p>
@@ -66,7 +69,8 @@
       }
     }
     const upd = okCities.map((c) => `${c.name.replace(/市$/, '')} ${hhmm(c.updatedAt) || '—'}`).join('・');
-    html += `<p class="meta">${upd ? `資料時間 ${upd}` : ''}${d.snapshotAt ? `｜快照 ${hhmm(d.snapshotAt)}` : '｜每分鐘自動更新'}</p>`;
+    const metaParts = [upd ? `資料時間 ${upd}` : '', d.snapshotAt ? `快照 ${hhmm(d.snapshotAt)}` : '每分鐘自動更新'].filter(Boolean);
+    html += `<p class="meta">${metaParts.join('｜')}</p>`;
     el.innerHTML = html;
 
     // 覆蓋範圍提示（只顯示有狀況的縣市）
@@ -94,10 +98,10 @@
     return `<span class="delta ${d > 0 ? 'up' : 'down'}" title="與上次更新相比">${d > 0 ? '↑' : '↓'}${Math.abs(d)}</span>`;
   }
   function countHtml(s) {
-    if (s.avail == null) return `<b class="unk">未知</b><br><small>共 ${s.total ?? '—'} 格</small>`;
+    if (s.avail == null) return `<b class="unk">未知</b><small> / ${s.total ?? '—'} 格</small>`;
     const n = s.avail;
     const prev = state.prevAvail ? state.prevAvail.get(segKey(s)) : null;
-    return `<b class="${n > 0 ? '' : 'zero'}">${n}</b><small> / ${s.total ?? '—'}</small>${deltaHtml(n, prev)}<br><small>剩餘／總格</small>`;
+    return `<b class="${n > 0 ? '' : 'zero'}">${n}</b><small> / ${s.total ?? '—'}</small><small> 格</small>${deltaHtml(n, prev)}`;
   }
 
   function renderList() {
@@ -115,7 +119,7 @@
       const key = segKey(s);
       return `<li class="seg${key === state.focusKey ? ' focus' : ''}" id="seg-${i}" data-key="${esc(key)}" tabindex="0" role="button" aria-label="${esc(s.name)}，在地圖上顯示">
         <h3>${esc(s.name)}${s.level === 'segment' ? '<span class="tag lvl">路段級</span>' : ''}</h3>
-        <div class="count">${countHtml(s)}</div>
+        <div class="count" title="剩餘／總格數">${countHtml(s)}</div>
         <div class="info">${fmtDist(s.nearestFree ? s.nearestFree.dist : s.dist)}・${esc(s.cityName)}${sensed}${info ? `<span class="fare">${info}</span>` : ''}</div>
         ${go ? `<a class="go" href="${navUrl(go.lat, go.lon)}" target="_blank" rel="noopener">導航 ›</a>` : ''}
       </li>`;
@@ -287,16 +291,54 @@
   async function geocode(text) {
     const m = /^\s*(-?\d+(?:\.\d+)?)\s*[,，\s]\s*(-?\d+(?:\.\d+)?)\s*$/.exec(text);
     if (m) return { lat: +m[1], lon: +m[2], label: '' };
-    const u = `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&countrycodes=tw&accept-language=zh-TW&q=${encodeURIComponent(text)}`;
-    const r = await fetch(u, { headers: { Accept: 'application/json' } });
-    const j = await r.json();
-    if (!j.length) throw new Error('找不到這個地點');
+    const find = async (q) => {
+      const u = `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&countrycodes=tw&accept-language=zh-TW&q=${encodeURIComponent(q)}`;
+      let r;
+      try { r = await fetch(u, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(10000) }); }
+      catch { throw Object.assign(new Error('offline'), { kind: 'network' }); }
+      if (!r.ok) throw Object.assign(new Error(`HTTP ${r.status}`), { kind: 'network' });
+      return r.json();
+    };
+    let j = await find(text);
+    // 「台／臺」寫法不同時再試一次
+    const alt = /台/.test(text) ? text.replace(/台/g, '臺') : /臺/.test(text) ? text.replace(/臺/g, '台') : null;
+    if (!j.length && alt) j = await find(alt);
+    if (!j.length) throw Object.assign(new Error('notfound'), { kind: 'notfound' });
     return { lat: +j[0].lat, lon: +j[0].lon, label: text };
   }
 
+  // ---------- 最近搜尋（只存在這支手機的瀏覽器，最多 5 筆） ----------
+  const RECENT_KEY = 'recentPlaces';
+  const loadRecent = () => { try { const a = JSON.parse(localStorage.getItem(RECENT_KEY) || '[]'); return Array.isArray(a) ? a.slice(0, 5) : []; } catch { return []; } };
+  function saveRecent(p) {
+    if (!p.name || PLACES.some((x) => x.name === p.name)) return;
+    const a = [p, ...loadRecent().filter((x) => x.name !== p.name)].slice(0, 5);
+    try { localStorage.setItem(RECENT_KEY, JSON.stringify(a)); } catch {}
+    renderChips();
+  }
+  function renderChips() {
+    const rec = loadRecent();
+    $('#chips').innerHTML = rec.map((p, i) => `<button type="button" class="recent" data-r="${i}" aria-label="最近搜尋：${esc(p.name)}">${esc(p.name)}</button>`).join('')
+      + PLACES.map((p, i) => `<button type="button" data-i="${i}">${p.name}</button>`).join('')
+      + (rec.length ? '<button type="button" class="clear" data-clear="1">清除紀錄</button>' : '');
+  }
+  function searchError(t, err) {
+    const tips = err.kind === 'network'
+      ? ['確認手機網路後再搜尋一次', '按右上角定位按鈕，查目前位置附近', '或點上方快捷地點']
+      : ['加上縣市或行政區，例如「新北市板橋車站」', '改用路名、門牌或知名地標', '輸入座標「緯度,經度」，例如 25.0478,121.5170'];
+    $('#answer').innerHTML = `<p class="big">${err.kind === 'network' ? '地點搜尋服務暫時無法連線' : `找不到「${esc(t)}」`}</p>
+      <ul class="tips">${tips.map((x) => `<li>${x}</li>`).join('')}</ul>`;
+  }
+
   // ---------- 事件 ----------
-  $('#chips').innerHTML = PLACES.map((p, i) => `<button type="button" data-i="${i}">${p.name}</button>`).join('');
-  $('#chips').addEventListener('click', (e) => { const b = e.target.closest('button'); if (!b) return; const p = PLACES[b.dataset.i]; $('#q').value = ''; setPlace(p.lat, p.lon, p.name); });
+  renderChips();
+  $('#chips').addEventListener('click', (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    if (b.dataset.clear) { try { localStorage.removeItem(RECENT_KEY); } catch {} renderChips(); return; }
+    const p = b.dataset.r != null ? loadRecent()[b.dataset.r] : PLACES[b.dataset.i];
+    if (!p) return;
+    $('#q').value = ''; setPlace(p.lat, p.lon, p.name);
+  });
   $('#locBtn').addEventListener('click', () => { $('#q').value = ''; locate(); });
   $('#searchForm').addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -304,8 +346,11 @@
     if (!t) return;
     $('#q').blur();
     $('#answer').innerHTML = '<p class="muted">搜尋地點中…</p>';
-    try { const g = await geocode(t); setPlace(g.lat, g.lon, g.label); }
-    catch (err) { $('#answer').innerHTML = `<p class="big">${esc(err.message || '地點搜尋失敗')}</p><p class="muted">可改輸入「緯度,經度」或點選快捷地點。</p>`; }
+    try {
+      const g = await geocode(t);
+      if (g.label) saveRecent({ name: g.label, lat: +g.lat.toFixed(6), lon: +g.lon.toFixed(6) });
+      setPlace(g.lat, g.lon, g.label);
+    } catch (err) { searchError(t, err); }
   });
   document.querySelector('.radius').addEventListener('click', (e) => {
     const b = e.target.closest('button'); if (!b) return;
