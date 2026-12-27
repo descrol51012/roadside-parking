@@ -16,26 +16,31 @@ const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; cha
 // 避免使用者等官方站台回應（臺北首查約 15 秒、臺中約 12 秒）；畫面上的資料時間照實顯示。
 const STALE_FACTOR = 5;
 const cache = new Map();
+// 沿用上一份成功資料的上限：超過就照實顯示「無法連線／無資料」，不拿舊空位數充當現況
+const STALE_MAX_MS = 30 * 60 * 1000;
 function refresh(city) {
   const c = cache.get(city.key);
   if (c && c.pending) return c.pending;
+  const okAt = c && c.data && c.data.status === 'ok' ? (c.okAt || c.at) : null;
+  const canReuse = okAt != null && Date.now() - okAt < STALE_MAX_MS;
+  const reuse = (error) => {
+    const prev = { ...c.data, stale: true, error };
+    cache.set(city.key, { at: Date.now() - (city.ttl - 20) * 1000, okAt, data: prev });
+    return prev;
+  };
   const pending = city.load()
     .then((data) => {
-      // 來源暫時回傳空資料（例如 TDX 高雄偶發 0 筆）：30 分鐘內有成功資料就沿用並標示，不切成「無資料」
-      if (data.status !== 'ok' && c && c.data && c.data.status === 'ok' && Date.now() - (c.okAt || c.at) < 30 * 60 * 1000) {
-        const prev = { ...c.data, stale: true, error: data.error || '來源暫時沒有回傳資料' };
-        cache.set(city.key, { at: Date.now() - (city.ttl - 20) * 1000, okAt: c.okAt || c.at, data: prev });
-        return prev;
-      }
+      // 來源暫時回傳空資料（例如 TDX 高雄偶發 0 筆）：30 分鐘內有成功資料就沿用並標示
+      if (data.status !== 'ok' && canReuse) return reuse(data.error || '來源暫時沒有回傳資料');
       cache.set(city.key, { at: Date.now(), okAt: data.status === 'ok' ? Date.now() : undefined, data });
       return data;
     })
     .catch((err) => {
-      const data = { status: err && err.code === 'no_key' ? 'no_key' : 'unreachable', error: String(err && err.message || err), segments: [] };
-      // 失敗時若有上一份成功資料，回傳舊資料並標示；否則回傳無法連線
-      const prev = c && c.data && c.data.status === 'ok' ? { ...c.data, stale: true, error: data.error } : data;
-      cache.set(city.key, { at: Date.now() - (city.ttl - 20) * 1000, okAt: c && (c.okAt || c.at), data: prev });
-      return prev;
+      const error = String(err && err.message || err);
+      if (canReuse) return reuse(error);
+      const data = { status: err && err.code === 'no_key' ? 'no_key' : 'unreachable', error, segments: [] };
+      cache.set(city.key, { at: Date.now() - (city.ttl - 20) * 1000, data });
+      return data;
     });
   cache.set(city.key, { ...(c || {}), pending });
   return pending;

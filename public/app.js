@@ -32,6 +32,12 @@
   const navUrl = (lat, lon) => `https://www.google.com/maps/dir/?api=1&destination=${lat},${lon}&travelmode=driving`;
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const hhmm = (iso) => { if (!iso) return ''; const d = new Date(iso); return isNaN(d) ? '' : d.toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Taipei' }); };
+  // 不是今天的資料時間要帶日期，避免把舊資料誤認為現況
+  const when = (iso) => {
+    const t = hhmm(iso); if (!t) return '';
+    const day = (x) => new Date(x).toLocaleDateString('zh-TW', { timeZone: 'Asia/Taipei', month: 'numeric', day: 'numeric' });
+    return day(iso) === day(Date.now()) ? t : `${day(iso)} ${t}`;
+  };
   const radiusText = (r) => (r >= 1000 ? '1 公里' : `${r} 公尺`);
   const chargeText = (s) => {
     if (s.charging == null) return '';
@@ -68,7 +74,7 @@
         html += `<p class="near muted">3 公里內查無可確認的空位。</p>`;
       }
     }
-    const upd = okCities.map((c) => `${c.name.replace(/市$/, '')} ${hhmm(c.updatedAt) || '—'}`).join('・');
+    const upd = okCities.map((c) => `${c.name.replace(/市$/, '')} ${when(c.updatedAt) || '—'}`).join('・');
     const metaParts = [upd ? `資料時間 ${upd}` : '', d.snapshotAt ? `快照 ${hhmm(d.snapshotAt)}` : '每分鐘自動更新'].filter(Boolean);
     html += `<p class="meta">${metaParts.join('｜')}</p>`;
     el.innerHTML = html;
@@ -82,7 +88,7 @@
       else if (c.status === 'no_data') notes.push(`${esc(c.note)}${c.portal ? `：<a href="${c.portal}" target="_blank" rel="noopener">開啟官方查詢</a>` : ''}`);
       else if (c.status === 'no_key') notes.push(`${c.name}即時資料需透過交通部 TDX 取得，伺服器尚未設定 TDX 金鑰，因此不顯示${c.name}空位。`);
       else if (c.status === 'unreachable') notes.push(`${c.name}官方資料暫時無法連線，不顯示${c.name}空位。${c.portal ? `<a href="${c.portal}" target="_blank" rel="noopener">官方查詢</a>` : ''}`);
-      if (c.stale) notes.push(`${c.name}資料更新失敗，目前顯示上一次成功的資料（${hhmm(c.updatedAt)}）。`);
+      if (c.stale) notes.push(`${c.name}資料更新失敗，目前顯示上一次成功的資料（${when(c.updatedAt)}）。`);
     }
     if (d.snapshotAt) {
       const age = (Date.now() - new Date(d.snapshotAt)) / 60000;
