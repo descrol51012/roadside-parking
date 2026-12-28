@@ -1,0 +1,39 @@
+# main 有新 commit 時，呼叫 Render Deploy Hook 部署，並確認線上 /healthz 換成這個版本。
+# 需在 GitHub repo 設定 Secret：RENDER_DEPLOY_HOOK（Render → 服務 → Settings → Deploy Hook 的網址）。
+name: Deploy to Render
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+concurrency:
+  group: render-deploy
+  cancel-in-progress: true
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: 觸發 Render 部署
+        env:
+          HOOK: ${{ secrets.RENDER_DEPLOY_HOOK }}
+        run: |
+          if [ -z "$HOOK" ]; then
+            echo "::warning::尚未設定 Secret RENDER_DEPLOY_HOOK，略過部署"
+            exit 0
+          fi
+          curl -fsS -X POST "$HOOK" -o /dev/null
+          echo "已送出部署要求：${GITHUB_SHA::7}"
+      - name: 確認線上版本
+        env:
+          HOOK: ${{ secrets.RENDER_DEPLOY_HOOK }}
+        run: |
+          [ -z "$HOOK" ] && exit 0
+          want="${GITHUB_SHA::7}"
+          for i in $(seq 1 60); do
+            got=$(curl -s -m 30 https://roadside-parking.onrender.com/healthz | sed -n 's/.*"commit":"\([0-9a-f]*\)".*/\1/p')
+            echo "$(date -u +%H:%M:%S) 線上版本：${got:-未知}"
+            if [ "$got" = "$want" ]; then echo "✅ 已上線 $want"; exit 0; fi
+            sleep 15
+          done
+          echo "::error::15 分鐘內線上版本仍未變成 $want"
+          exit 1
