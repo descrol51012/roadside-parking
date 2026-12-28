@@ -75,8 +75,9 @@
       }
     }
     const upd = okCities.map((c) => `${c.name.replace(/市$/, '')} ${when(c.updatedAt) || '—'}`).join('・');
-    const metaParts = [upd ? `資料時間 ${upd}` : '', d.snapshotAt ? `快照 ${hhmm(d.snapshotAt)}` : '每分鐘自動更新'].filter(Boolean);
-    html += `<p class="meta">${metaParts.join('｜')}</p>`;
+    const metaParts = [upd ? `資料時間 ${upd}` : '', d.snapshotAt ? `快照 ${hhmm(d.snapshotAt)}` : ''].filter(Boolean);
+    html += `<p class="meta"><span>${metaParts.join('｜')}</span>
+      <button type="button" id="refreshBtn" class="refresh" aria-label="立即更新">↻ <span id="countdown">每分鐘自動更新</span></button></p>`;
     el.innerHTML = html;
 
     // 覆蓋範圍提示（只顯示有狀況的縣市）
@@ -254,7 +255,12 @@
   async function query({ silent } = {}) {
     if (state.lat == null || state.loading) return;
     state.loading = true;
-    if (!silent) $('#answer').innerHTML = '<p class="muted">查詢中…</p>';
+    tickCountdown();
+    if (!silent) {
+      skeleton('查詢中…');
+      // 載入中先把地圖移到查詢點並清掉舊標記，避免看到上一個地點或預設位置
+      if (map) { layer.clearLayers(); markers.clear(); map.setView([state.lat, state.lon], 16, { animate: false }); }
+    }
     try {
       const next = await fetchNearby(state.lat, state.lon, state.radius);
       // 自動更新時記下上一次的空位數，用來顯示 ↑↓；換地點／半徑則不比較
@@ -271,8 +277,64 @@
       state.loading = false;
     }
     clearTimeout(state.timer);
+    state.nextAt = Date.now() + REFRESH_MS;
     state.timer = setTimeout(() => { if (!document.hidden) query({ silent: true }); }, REFRESH_MS);
+    tickCountdown();
   }
+
+  // ---------- 載入中骨架畫面 ----------
+  function skeleton(msg) {
+    $('#answer').innerHTML = `<p class="muted status">${esc(msg)}</p>
+      <div class="sk sk-big"></div><div class="sk sk-line"></div><div class="sk sk-btn"></div>`;
+    $('#notices').innerHTML = ''; $('#listbar').innerHTML = '';
+    $('#list').innerHTML = '<li class="sk-card" aria-hidden="true"><div class="sk sk-line"></div><div class="sk sk-line short"></div></li>'.repeat(3);
+  }
+
+  // ---------- 手動更新：點「↻ N 秒後更新」或在頁面頂端下拉 ----------
+  async function manualRefresh() {
+    if (state.lat == null || state.loading) return false;
+    await query({ silent: true });
+    return true;
+  }
+  function tickCountdown() {
+    const el = $('#countdown'); if (!el) return;
+    if (state.loading) { el.textContent = '更新中…'; return; }
+    const sec = Math.max(0, Math.ceil(((state.nextAt || 0) - Date.now()) / 1000));
+    el.textContent = sec > 0 ? `${sec} 秒後更新` : '即將更新';
+  }
+  setInterval(tickCountdown, 1000);
+  $('#answer').addEventListener('click', (e) => {
+    if (!e.target.closest('#refreshBtn')) return;
+    const el = $('#countdown'); if (el) el.textContent = '更新中…';
+    manualRefresh();
+  });
+
+  const ptr = $('#ptr'), PTR_MAX = 90, PTR_GO = 60;
+  let pullStart = null, pull = 0;
+  const setPull = (h, text, cls = '') => { ptr.style.height = `${h}px`; ptr.className = `ptr ${cls}`; ptr.firstElementChild.textContent = text; };
+  document.addEventListener('touchstart', (e) => {
+    // 在地圖上拖曳是移動地圖，不觸發下拉更新
+    if (window.scrollY > 0 || state.loading || state.lat == null || e.touches.length !== 1 || e.target.closest('#map, .top')) { pullStart = null; return; }
+    pullStart = e.touches[0].clientY; pull = 0;
+  }, { passive: true });
+  document.addEventListener('touchmove', (e) => {
+    if (pullStart == null) return;
+    const dy = e.touches[0].clientY - pullStart;
+    if (dy <= 0 || window.scrollY > 0) { if (pull) setPull(0, ''); pull = 0; return; }
+    e.preventDefault();
+    pull = Math.min(dy * 0.5, PTR_MAX);
+    setPull(pull, pull >= PTR_GO ? '放開即可更新' : '下拉重新整理', 'pulling');
+  }, { passive: false });
+  document.addEventListener('touchend', async () => {
+    if (pullStart == null) return;
+    pullStart = null;
+    if (pull < PTR_GO) { setPull(0, ''); pull = 0; return; }
+    pull = 0;
+    setPull(44, '更新中…', 'busy');
+    const ok = await manualRefresh();
+    setPull(44, ok ? `已更新 ${hhmm(new Date().toISOString())}` : '更新中，請稍候', 'done');
+    setTimeout(() => setPull(0, ''), 900);
+  });
   document.addEventListener('visibilitychange', () => { if (!document.hidden && state.data && Date.now() - new Date(state.data.generatedAt) > REFRESH_MS) query({ silent: true }); });
 
   function setPlace(lat, lon, label) {
@@ -286,7 +348,7 @@
 
   function locate() {
     if (!navigator.geolocation) { $('#answer').innerHTML = '<p class="muted">此瀏覽器不支援定位，請輸入地點或點選下方快捷地點。</p>'; return; }
-    $('#answer').innerHTML = '<p class="muted">正在取得你的位置…</p>';
+    skeleton('正在取得你的位置…');
     navigator.geolocation.getCurrentPosition(
       (p) => setPlace(p.coords.latitude, p.coords.longitude, ''),
       () => { $('#answer').innerHTML = '<p class="muted">無法取得位置（可能未授權定位）。請輸入地點或點選下方快捷地點。</p>'; },
@@ -351,7 +413,7 @@
     const t = $('#q').value.trim();
     if (!t) return;
     $('#q').blur();
-    $('#answer').innerHTML = '<p class="muted">搜尋地點中…</p>';
+    skeleton('搜尋地點中…');
     try {
       const g = await geocode(t);
       if (g.label) saveRecent({ name: g.label, lat: +g.lat.toFixed(6), lon: +g.lon.toFixed(6) });
